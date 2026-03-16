@@ -18,13 +18,13 @@ A comprehensive smart mailbox monitoring system using the Waveshare ESP32-P4-ETH
 
 ### Sensors & Peripherals
 - **LD2420 mmWave Sensor** - Mail detection
-  - TX → GPIO 8
-  - RX → GPIO 9
+  - TX → GPIO 5
+  - RX → GPIO 6
   - VCC → 5V
   - GND → GND
 
 - **Reed Switch** - Door sensor
-  - Signal → GPIO 1
+  - Signal → GPIO 4
   - Other terminal → GND
   - (Internal pull-up enabled)
 
@@ -150,10 +150,10 @@ Edit `main/main.c`:
 Default pinout in `main/main.c`:
 
 ```c
-#define DOOR_SENSOR_GPIO    GPIO_NUM_1
+#define DOOR_SENSOR_GPIO    GPIO_NUM_4
 #define LED_DATA_GPIO       GPIO_NUM_2
-#define LD2420_TX_GPIO      GPIO_NUM_8
-#define LD2420_RX_GPIO      GPIO_NUM_9
+#define LD2420_TX_GPIO      GPIO_NUM_5
+#define LD2420_RX_GPIO      GPIO_NUM_6
 ```
 
 ### Home Assistant Integration

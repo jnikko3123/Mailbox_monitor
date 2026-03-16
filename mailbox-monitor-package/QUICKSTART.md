@@ -114,10 +114,10 @@ curl -X POST http://192.168.1.XXX/reset
 
 ## Default Configuration
 
-- **Door Sensor**: GPIO 1
+- **Door Sensor**: GPIO 4
 - **LED Data**: GPIO 2  
-- **LD2420 TX**: GPIO 8
-- **LD2420 RX**: GPIO 9
+- **LD2420 TX**: GPIO 5
+- **LD2420 RX**: GPIO 6
 - **LED Count**: 30
 - **HTTP Port**: 80
 

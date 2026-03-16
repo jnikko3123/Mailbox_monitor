@@ -29,41 +29,50 @@ typedef struct ld2420_dev_s {
 static void ld2420_uart_task(void *arg)
 {
     ld2420_dev_t *dev = (ld2420_dev_t *)arg;
-    uint8_t *data = malloc(UART_BUF_SIZE);
+    uint8_t buffer[UART_BUF_SIZE];
     
-    if (!data) {
-        ESP_LOGE(TAG, "Failed to allocate UART buffer");
-        vTaskDelete(NULL);
-        return;
-    }
+    const uint8_t head[] = {0xF4, 0xF3, 0xF2, 0xF1};
+    const uint8_t tail[] = {0xF8, 0xF7, 0xF6, 0xF5};
 
     while (dev->running) {
-        int len = uart_read_bytes(dev->uart_num, data, UART_BUF_SIZE - 1,
-                                 pdMS_TO_TICKS(RX_TIMEOUT_MS));
+        int len = uart_read_bytes(dev->uart_num, buffer, UART_BUF_SIZE, pdMS_TO_TICKS(100));
         
-        if (len > 0) {
-            // Simple detection: if we receive any data, assume detection
-            // In a real implementation, parse the LD2420 protocol
-            bool new_state = true;
-            
-            if (new_state != dev->detected) {
-                dev->detected = new_state;
-                if (dev->callback) {
-                    dev->callback(new_state, dev->user_data);
-                }
-            }
-        } else {
-            // No data = no detection
-            if (dev->detected) {
-                dev->detected = false;
-                if (dev->callback) {
-                    dev->callback(false, dev->user_data);
+        if (len <= 0) {
+            continue;
+        }
+
+        // Search for frame in buffer
+        for (int i = 0; i < len - 12; i++) {
+            // Check header
+            if (memcmp(&buffer[i], head, 4) == 0) {
+                // Potential frame found, check footer (assuming standard report frame size)
+                // Standard report is 12 bytes + 4 head + 4 tail = 20 bytes
+                // The length byte is at offset 4
+                uint16_t data_len = buffer[i+4] | (buffer[i+5] << 8);
+                
+                if (i + 6 + data_len + 4 <= len) {
+                    if (memcmp(&buffer[i + 6 + data_len], tail, 4) == 0) {
+                        // Valid frame!
+                        // Target state is at buffer[i + 8] for standard presence report
+                        // 0x00: None, 0x01: Moving, 0x02: Static, 0x03: Both
+                        uint8_t target_state = buffer[i + 8];
+                        bool new_detected = (target_state > 0);
+                        
+                        if (new_detected != dev->detected) {
+                            dev->detected = new_detected;
+                            if (dev->callback) {
+                                dev->callback(new_detected, dev->user_data);
+                            }
+                        }
+                        
+                        // Jump past this frame
+                        i += 6 + data_len + 3; 
+                    }
                 }
             }
         }
     }
 
-    free(data);
     vTaskDelete(NULL);
 }
 

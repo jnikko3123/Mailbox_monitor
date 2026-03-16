@@ -203,7 +203,7 @@ A: Designed for ESP32-P4. May work on other boards with pin changes, but not tes
 
 **Change GPIO pins:**
 ```c
-#define DOOR_SENSOR_GPIO    GPIO_NUM_5   // Default: 1
+#define DOOR_SENSOR_GPIO    GPIO_NUM_5   // Default: 4
 #define LED_DATA_GPIO       GPIO_NUM_10  // Default: 2
 ```
 

@@ -25,6 +25,8 @@
 #include "nvs_flash.h"
 #include "driver/gpio.h"
 #include "esp_mac.h"
+#include "freertos/semphr.h"
+#include "freertos/queue.h"
 
 #include "ws2812b.h"
 #include "ld2420.h"
@@ -66,6 +68,8 @@ typedef struct {
     bool led_enabled;
     uint32_t mail_count;
     char ip_address[16];
+    char ha_webhook_url[128];
+    char ha_api_token[256];
 } mailbox_state_t;
 
 static mailbox_state_t g_state = {
@@ -73,8 +77,16 @@ static mailbox_state_t g_state = {
     .mail_detected = false,
     .led_enabled = true,
     .mail_count = 0,
-    .ip_address = "0.0.0.0"
+    .ip_address = "0.0.0.0",
+    .ha_webhook_url = HA_WEBHOOK_URL,
+    .ha_api_token = HA_API_TOKEN
 };
+
+// Mutex for g_state
+static SemaphoreHandle_t g_state_mutex = NULL;
+
+// Queue for door sensor events
+static QueueHandle_t g_door_evt_queue = NULL;
 
 // HTTP Server Handle
 static httpd_handle_t g_server = NULL;
@@ -90,14 +102,20 @@ static ld2420_handle_t g_mmwave = NULL;
  */
 static void update_led_status(void)
 {
-    if (!g_state.led_enabled || !g_led_strip) {
+    xSemaphoreTake(g_state_mutex, portMAX_DELAY);
+    bool led_enabled = g_state.led_enabled;
+    bool door_open = g_state.door_open;
+    bool mail_detected = g_state.mail_detected;
+    xSemaphoreGive(g_state_mutex);
+
+    if (!led_enabled || !g_led_strip) {
         return;
     }
 
-    if (g_state.door_open) {
+    if (door_open) {
         // Door open: White illumination
         ws2812b_set_all(g_led_strip, 255, 255, 255);
-    } else if (g_state.mail_detected) {
+    } else if (mail_detected) {
         // Mail detected: Green pulse
         static int16_t brightness = 0;
         static int8_t direction = 5;
@@ -146,12 +164,67 @@ static esp_err_t http_event_handler(esp_http_client_event_t *evt)
 }
 
 /**
+ * Load configuration from NVS
+ */
+static void load_config_from_nvs(void)
+{
+    nvs_handle_t my_handle;
+    esp_err_t err = nvs_open("storage", NVS_READONLY, &my_handle);
+    if (err != ESP_OK) {
+        ESP_LOGI(TAG, "No NVS config found, using defaults");
+        return;
+    }
+
+    xSemaphoreTake(g_state_mutex, portMAX_DELAY);
+    size_t required_size;
+    
+    if (nvs_get_str(my_handle, "ha_url", NULL, &required_size) == ESP_OK && required_size <= sizeof(g_state.ha_webhook_url)) {
+        nvs_get_str(my_handle, "ha_url", g_state.ha_webhook_url, &required_size);
+    }
+    
+    if (nvs_get_str(my_handle, "ha_token", NULL, &required_size) == ESP_OK && required_size <= sizeof(g_state.ha_api_token)) {
+        nvs_get_str(my_handle, "ha_token", g_state.ha_api_token, &required_size);
+    }
+    xSemaphoreGive(g_state_mutex);
+
+    nvs_close(my_handle);
+    ESP_LOGI(TAG, "Config loaded from NVS");
+}
+
+/**
+ * Save configuration to NVS
+ */
+static esp_err_t save_config_to_nvs(const char *url, const char *token)
+{
+    nvs_handle_t my_handle;
+    esp_err_t err = nvs_open("storage", NVS_READWRITE, &my_handle);
+    if (err != ESP_OK) return err;
+
+    if (url) nvs_set_str(my_handle, "ha_url", url);
+    if (token) nvs_set_str(my_handle, "ha_token", token);
+    
+    err = nvs_commit(my_handle);
+    nvs_close(my_handle);
+    return err;
+}
+
+/**
  * Send webhook notification to Home Assistant
  */
 static void send_ha_webhook(const char *event_type, const char *data)
 {
+    xSemaphoreTake(g_state_mutex, portMAX_DELAY);
+    char url[128];
+    char token[256];
+    char ip[16];
+    uint32_t count = g_state.mail_count;
+    strlcpy(url, g_state.ha_webhook_url, sizeof(url));
+    strlcpy(token, g_state.ha_api_token, sizeof(token));
+    strlcpy(ip, g_state.ip_address, sizeof(ip));
+    xSemaphoreGive(g_state_mutex);
+
     // Don't send if we don't have an IP yet
-    if (strcmp(g_state.ip_address, "0.0.0.0") == 0) {
+    if (strcmp(ip, "0.0.0.0") == 0) {
         ESP_LOGW(TAG, "No IP address, skipping webhook");
         return;
     }
@@ -159,10 +232,10 @@ static void send_ha_webhook(const char *event_type, const char *data)
     char post_data[256];
     snprintf(post_data, sizeof(post_data),
         "{\"event\":\"%s\",\"data\":\"%s\",\"mail_count\":%lu}",
-        event_type, data, g_state.mail_count);
+        event_type, data, count);
 
     esp_http_client_config_t config = {
-        .url = HA_WEBHOOK_URL,
+        .url = url,
         .event_handler = http_event_handler,
         .timeout_ms = 5000,
         .method = HTTP_METHOD_POST,
@@ -176,7 +249,10 @@ static void send_ha_webhook(const char *event_type, const char *data)
 
     // Set headers
     esp_http_client_set_header(client, "Content-Type", "application/json");
-    esp_http_client_set_header(client, "Authorization", "Bearer " HA_API_TOKEN);
+    esp_http_client_set_header(client, "Authorization", "Bearer ");
+    char auth_hdr[300];
+    snprintf(auth_hdr, sizeof(auth_hdr), "Bearer %s", token);
+    esp_http_client_set_header(client, "Authorization", auth_hdr);
     esp_http_client_set_post_field(client, post_data, strlen(post_data));
 
     // Perform request
@@ -193,41 +269,48 @@ static void send_ha_webhook(const char *event_type, const char *data)
 
 /**
  * Door sensor interrupt handler
- * TODO: Implement with task notification or queue
  */
-// static void IRAM_ATTR door_sensor_isr(void *arg)
-// {
-//     BaseType_t xHigherPriorityTaskWoken = pdFALSE;
-//     // Signal task to handle door state change
-// }
+static void IRAM_ATTR door_sensor_isr_handler(void *arg)
+{
+    uint32_t gpio_num = (uint32_t)arg;
+    xQueueSendFromISR(g_door_evt_queue, &gpio_num, NULL);
+}
 
 /**
  * Door sensor monitoring task
  */
 static void door_sensor_task(void *pvParameters)
 {
-    bool last_state = false;
+    uint32_t io_num;
+    bool last_state = gpio_get_level(DOOR_SENSOR_GPIO);
     
     while (1) {
-        bool current_state = gpio_get_level(DOOR_SENSOR_GPIO);
-        
-        if (current_state != last_state) {
-            g_state.door_open = current_state;
-            ESP_LOGI(TAG, "Door %s", current_state ? "OPENED" : "CLOSED");
+        if (xQueueReceive(g_door_evt_queue, &io_num, portMAX_DELAY)) {
+            // Debounce delay
+            vTaskDelay(pdMS_TO_TICKS(50));
+            bool current_state = gpio_get_level(DOOR_SENSOR_GPIO);
             
-            if (current_state) {
-                send_ha_webhook("door_opened", "");
-            } else {
-                send_ha_webhook("door_closed", "");
-                // Reset mail detection when door closes
-                g_state.mail_detected = false;
+            if (current_state != last_state) {
+                xSemaphoreTake(g_state_mutex, portMAX_DELAY);
+                g_state.door_open = current_state;
+                xSemaphoreGive(g_state_mutex);
+
+                ESP_LOGI(TAG, "Door %s", current_state ? "OPENED" : "CLOSED");
+                
+                if (current_state) {
+                    send_ha_webhook("door_opened", "");
+                } else {
+                    send_ha_webhook("door_closed", "");
+                    // Reset mail detection when door closes
+                    xSemaphoreTake(g_state_mutex, portMAX_DELAY);
+                    g_state.mail_detected = false;
+                    xSemaphoreGive(g_state_mutex);
+                }
+                
+                last_state = current_state;
+                update_led_status();
             }
-            
-            last_state = current_state;
-            update_led_status();
         }
-        
-        vTaskDelay(pdMS_TO_TICKS(100));
     }
 }
 
@@ -236,13 +319,22 @@ static void door_sensor_task(void *pvParameters)
  */
 static void ld2420_detection_callback(bool detected, void *user_data)
 {
-    if (detected && !g_state.door_open && !g_state.mail_detected) {
+    xSemaphoreTake(g_state_mutex, portMAX_DELAY);
+    bool door_open = g_state.door_open;
+    bool already_detected = g_state.mail_detected;
+    
+    if (detected && !door_open && !already_detected) {
         g_state.mail_detected = true;
         g_state.mail_count++;
-        ESP_LOGI(TAG, "Mail detected! Count: %lu", g_state.mail_count);
+        uint32_t count = g_state.mail_count;
+        xSemaphoreGive(g_state_mutex);
+
+        ESP_LOGI(TAG, "Mail detected! Count: %lu", count);
         camera_trigger_motion_capture();
         send_ha_webhook("mail_detected", "");
         update_led_status();
+    } else {
+        xSemaphoreGive(g_state_mutex);
     }
 }
 
@@ -251,6 +343,10 @@ static void ld2420_detection_callback(bool detected, void *user_data)
  */
 static esp_err_t status_get_handler(httpd_req_t *req)
 {
+    xSemaphoreTake(g_state_mutex, portMAX_DELAY);
+    mailbox_state_t snapshot = g_state;
+    xSemaphoreGive(g_state_mutex);
+
     char response[512];
     snprintf(response, sizeof(response),
         "{\n"
@@ -261,12 +357,12 @@ static esp_err_t status_get_handler(httpd_req_t *req)
         "  \"camera_enabled\": %s,\n"
         "  \"ip_address\": \"%s\"\n"
         "}",
-        g_state.door_open ? "true" : "false",
-        g_state.mail_detected ? "true" : "false",
-        g_state.mail_count,
-        g_state.led_enabled ? "true" : "false",
+        snapshot.door_open ? "true" : "false",
+        snapshot.mail_detected ? "true" : "false",
+        snapshot.mail_count,
+        snapshot.led_enabled ? "true" : "false",
         camera_is_initialized() ? "true" : "false",
-        g_state.ip_address
+        snapshot.ip_address
     );
     
     httpd_resp_set_type(req, "application/json");
@@ -288,6 +384,7 @@ static esp_err_t led_post_handler(httpd_req_t *req)
     buf[ret] = '\0';
     
     // Simple parsing: "on" or "off"
+    xSemaphoreTake(g_state_mutex, portMAX_DELAY);
     if (strstr(buf, "on")) {
         g_state.led_enabled = true;
     } else if (strstr(buf, "off")) {
@@ -296,6 +393,7 @@ static esp_err_t led_post_handler(httpd_req_t *req)
             ws2812b_clear(g_led_strip);
         }
     }
+    xSemaphoreGive(g_state_mutex);
     
     httpd_resp_send(req, "OK", HTTPD_RESP_USE_STRLEN);
     return ESP_OK;
@@ -390,12 +488,70 @@ static esp_err_t motion_capture_get_handler(httpd_req_t *req)
 }
 
 /**
+ * HTTP POST /config endpoint
+ * Body: ha_url=...&ha_token=...
+ */
+static esp_err_t config_post_handler(httpd_req_t *req)
+{
+    char buf[512];
+    int ret = httpd_req_recv(req, buf, sizeof(buf) - 1);
+    if (ret <= 0) {
+        httpd_resp_send_500(req);
+        return ESP_FAIL;
+    }
+    buf[ret] = '\0';
+
+    char url[128] = {0};
+    char token[256] = {0};
+
+    // Simple manual query param parsing
+    char *p_url = strstr(buf, "ha_url=");
+    char *p_token = strstr(buf, "ha_token=");
+
+    if (p_url) {
+        p_url += 7;
+        char *end = strchr(p_url, '&');
+        if (end) *end = '\0';
+        strlcpy(url, p_url, sizeof(url));
+        if (end) *end = '&';
+    }
+
+    if (p_token) {
+        p_token += 9;
+        char *end = strchr(p_token, '&');
+        if (end) *end = '\0';
+        strlcpy(token, p_token, sizeof(token));
+        if (end) *end = '&';
+    }
+
+    if (strlen(url) > 0 || strlen(token) > 0) {
+        xSemaphoreTake(g_state_mutex, portMAX_DELAY);
+        if (strlen(url) > 0) strlcpy(g_state.ha_webhook_url, url, sizeof(g_state.ha_webhook_url));
+        if (strlen(token) > 0) strlcpy(g_state.ha_api_token, token, sizeof(g_state.ha_api_token));
+        xSemaphoreGive(g_state_mutex);
+        
+        save_config_to_nvs(strlen(url) > 0 ? url : NULL, 
+                           strlen(token) > 0 ? token : NULL);
+        
+        ESP_LOGI(TAG, "Config updated via HTTP");
+        httpd_resp_send(req, "Config Updated and Saved to NVS", HTTPD_RESP_USE_STRLEN);
+    } else {
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "Invalid parameters");
+    }
+
+    return ESP_OK;
+}
+
+/**
  * HTTP POST /reset endpoint
  */
 static esp_err_t reset_post_handler(httpd_req_t *req)
 {
+    xSemaphoreTake(g_state_mutex, portMAX_DELAY);
     g_state.mail_detected = false;
     g_state.mail_count = 0;
+    xSemaphoreGive(g_state_mutex);
+
     ESP_LOGI(TAG, "System reset");
     update_led_status();
     
@@ -461,6 +617,13 @@ static void start_webserver(void)
         };
         httpd_register_uri_handler(g_server, &motion_uri);
 
+        httpd_uri_t config_uri = {
+            .uri = "/config",
+            .method = HTTP_POST,
+            .handler = config_post_handler
+        };
+        httpd_register_uri_handler(g_server, &config_uri);
+
         ESP_LOGI(TAG, "HTTP server started");
     } else {
         ESP_LOGE(TAG, "Failed to start HTTP server");
@@ -511,8 +674,10 @@ static void ip_event_handler(void *arg, esp_event_base_t event_base,
     ESP_LOGI(TAG, "Netmask     : " IPSTR, IP2STR(&ip_info->netmask));
     ESP_LOGI(TAG, "Gateway     : " IPSTR, IP2STR(&ip_info->gw));
     
+    xSemaphoreTake(g_state_mutex, portMAX_DELAY);
     snprintf(g_state.ip_address, sizeof(g_state.ip_address), 
              IPSTR, IP2STR(&ip_info->ip));
+    xSemaphoreGive(g_state_mutex);
     
     // Start web server once we have IP
     start_webserver();
@@ -602,7 +767,15 @@ static void init_door_sensor(void)
     };
     gpio_config(&io_conf);
     
-    ESP_LOGI(TAG, "Door sensor initialized on GPIO%d", DOOR_SENSOR_GPIO);
+    // Create queue for door sensor events
+    g_door_evt_queue = xQueueCreate(10, sizeof(uint32_t));
+    
+    // Install gpio isr service
+    gpio_install_isr_service(0);
+    // Hook isr handler for specific gpio pin
+    gpio_isr_handler_add(DOOR_SENSOR_GPIO, door_sensor_isr_handler, (void*) DOOR_SENSOR_GPIO);
+    
+    ESP_LOGI(TAG, "Door sensor initialized on GPIO%d (Interrupt driven)", DOOR_SENSOR_GPIO);
 }
 
 /**
@@ -612,6 +785,13 @@ void app_main(void)
 {
     ESP_LOGI(TAG, "ESP32-P4 Mailbox Monitor Starting...");
     
+    // Initialize mutexes
+    g_state_mutex = xSemaphoreCreateMutex();
+    if (g_state_mutex == NULL) {
+        ESP_LOGE(TAG, "Failed to create state mutex");
+        return;
+    }
+    
     // Initialize NVS
     esp_err_t ret = nvs_flash_init();
     if (ret == ESP_ERR_NVS_NO_FREE_PAGES || ret == ESP_ERR_NVS_NEW_VERSION_FOUND) {
@@ -619,6 +799,9 @@ void app_main(void)
         ret = nvs_flash_init();
     }
     ESP_ERROR_CHECK(ret);
+
+    // Load configuration
+    load_config_from_nvs();
     
     // Initialize Ethernet (non-fatal — board continues without network if this fails)
     esp_err_t eth_ret = init_ethernet();

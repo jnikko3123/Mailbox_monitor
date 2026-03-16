@@ -18,13 +18,13 @@ A comprehensive smart mailbox monitoring system using the Waveshare ESP32-P4-ETH
 
 ### Sensors & Peripherals
 - **LD2420 mmWave Sensor** - Mail detection
-  - TX → GPIO 8
-  - RX → GPIO 9
+  - TX → GPIO 5
+  - RX → GPIO 6
   - VCC → 5V
   - GND → GND
 
 - **Reed Switch** - Door sensor
-  - Signal → GPIO 1
+  - Signal → GPIO 4
   - Other terminal → GND
   - (Internal pull-up enabled)
 
@@ -150,21 +150,30 @@ Edit `main/main.c`:
 Default pinout in `main/main.c`:
 
 ```c
-#define DOOR_SENSOR_GPIO    GPIO_NUM_1
+#define DOOR_SENSOR_GPIO    GPIO_NUM_4
 #define LED_DATA_GPIO       GPIO_NUM_2
-#define LD2420_TX_GPIO      GPIO_NUM_8
-#define LD2420_RX_GPIO      GPIO_NUM_9
+#define LD2420_TX_GPIO      GPIO_NUM_5
+#define LD2420_RX_GPIO      GPIO_NUM_6
 ```
 
 ### Home Assistant Integration
 
-1. Edit `main/main.c`:
+The system uses persistent NVS storage for the Home Assistant Webhook URL and API Token. You can configure these remotely without re-flashing.
 
-```c
-#define HA_WEBHOOK_URL "http://YOUR_HA_IP:8123/api/webhook/mailbox_event"
+#### 1. Configure via API
+
+Once the device is on your network, use `curl` to set your credentials:
+
+```bash
+curl -X POST http://<ESP32_IP>/config \
+  -d "ha_url=http://172.16.100.20:8123/api/webhook/mailbox_event&ha_token=YOUR_LONG_LIVED_ACCESS_TOKEN"
 ```
 
-2. In Home Assistant `configuration.yaml`:
+*Note: These values are saved to Non-Volatile Storage (NVS) and will persist across reboots.*
+
+#### 2. Home Assistant Automation
+
+In your Home Assistant `configuration.yaml`:
 
 ```yaml
 automation:
@@ -181,9 +190,9 @@ automation:
           message: "You've got mail!"
 ```
 
-## API Endpoints
+### API Endpoints
 
-Once the device gets an IP address (check serial monitor), you can access:
+Once the device gets an IP address, you can access:
 
 ### GET /status
 
@@ -199,22 +208,18 @@ Returns current system state:
 }
 ```
 
+### POST /config
+
+Update Home Assistant settings:
+
+```bash
+curl -X POST http://<IP>/config -d "ha_url=...&ha_token=..."
+```
+
 ### POST /led
 
 Control LED strip:
-
-```bash
-curl -X POST http://192.168.1.100/led -d "on"
-curl -X POST http://192.168.1.100/led -d "off"
-```
-
-### POST /reset
-
-Reset mail counter:
-
-```bash
-curl -X POST http://192.168.1.100/reset
-```
+...
 
 ## LED Behavior
 

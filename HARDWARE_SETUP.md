@@ -37,10 +37,10 @@ Complete wiring and hardware configuration for the ESP32-P4 Mailbox Monitor.
                  ┌──────────────┐
          USB-C ──┤              │
                  │              │
-       ETH RJ45 ──┤              │── GPIO 1  (Door Sensor)
+       ETH RJ45 ──┤              │── GPIO 4  (Door Sensor)
                  │              │── GPIO 2  (LED Data)
-                 │              │── GPIO 8  (LD2420 TX)
-                 │              │── GPIO 9  (LD2420 RX)
+                 │              │── GPIO 5  (LD2420 TX)
+                 │              │── GPIO 6  (LD2420 RX)
                  │              │
          5V IN ──┤              │── GND
                  └──────────────┘
@@ -54,8 +54,8 @@ Complete wiring and hardware configuration for the ESP32-P4 Mailbox Monitor.
 |------------|--------------|------------------------|
 | VCC (5V)   | 5V           | Red                    |
 | GND        | GND          | Black                  |
-| TX         | GPIO 9 (RX)  | Yellow                 |
-| RX         | GPIO 8 (TX)  | Green                  |
+| TX         | GPIO 6 (RX)  | Yellow                 |
+| RX         | GPIO 5 (TX)  | Green                  |
 
 **Note:** LD2420 TX connects to ESP32 RX, and vice versa.
 
@@ -93,7 +93,7 @@ ESP32 GPIO2 ────[===]────┐
 
 | Reed Switch | ESP32-P4 Pin | Configuration |
 |-------------|--------------|---------------|
-| Terminal 1  | GPIO 1       | Input with internal pull-up |
+| Terminal 1  | GPIO 4       | Input with internal pull-up |
 | Terminal 2  | GND          | Ground |
 
 **Switch Logic:**
@@ -230,7 +230,7 @@ ws2812b_refresh(g_led_strip);
 **Check:**
 - [ ] TX/RX wires not swapped
 - [ ] 5V power connected
-- [ ] UART pins correct (GPIO 8, 9)
+- [ ] UART pins correct (GPIO 5, 6)
 - [ ] Sensor powered (LED on sensor)
 - [ ] No metal blocking radar
 
@@ -243,7 +243,7 @@ ws2812b_refresh(g_led_strip);
 **Check:**
 - [ ] Switch actually closes/opens
 - [ ] Magnet within 10mm of switch
-- [ ] GPIO 1 connection
+- [ ] GPIO 4 connection
 - [ ] Pull-up enabled in code
 - [ ] Switch polarity correct
 

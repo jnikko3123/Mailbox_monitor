@@ -64,11 +64,17 @@ HTTP server started
 ### Check Status
 Open browser to: `http://192.168.1.XXX/status`
 
+### Configure Home Assistant (NVS)
+Set your webhook URL and token without re-flashing:
+```bash
+curl -X POST http://192.168.1.XXX/config -d "ha_url=http://HA_IP:8123/api/webhook/ID&ha_token=TOKEN"
+```
+
 ### Control LEDs
 ```bash
 # Turn on
 curl -X POST http://192.168.1.XXX/led -d "on"
-
+...
 # Turn off
 curl -X POST http://192.168.1.XXX/led -d "off"
 ```
@@ -114,10 +120,10 @@ curl -X POST http://192.168.1.XXX/reset
 
 ## Default Configuration
 
-- **Door Sensor**: GPIO 1
+- **Door Sensor**: GPIO 4
 - **LED Data**: GPIO 2  
-- **LD2420 TX**: GPIO 8
-- **LD2420 RX**: GPIO 9
+- **LD2420 TX**: GPIO 5
+- **LD2420 RX**: GPIO 6
 - **LED Count**: 30
 - **HTTP Port**: 80
 

@@ -38,6 +38,7 @@ typedef struct ws2812b_dev_s {
     rmt_channel_handle_t channel;
     rmt_encoder_handle_t encoder;
     ws2812b_pixel_t *pixels;
+    uint8_t *grb_buffer;
     uint16_t led_count;
     uint8_t brightness;
     gpio_num_t gpio_num;
@@ -198,6 +199,15 @@ ws2812b_handle_t ws2812b_init(const ws2812b_config_t *config)
         return NULL;
     }
 
+    // Allocate persistent GRB buffer for RMT transmission
+    dev->grb_buffer = malloc(dev->led_count * 3);
+    if (!dev->grb_buffer) {
+        ESP_LOGE(TAG, "Failed to allocate GRB buffer");
+        free(dev->pixels);
+        free(dev);
+        return NULL;
+    }
+
     // Create RMT TX channel
     rmt_tx_channel_config_t tx_config = {
         .gpio_num = config->gpio_num,
@@ -247,6 +257,7 @@ void ws2812b_deinit(ws2812b_handle_t handle)
     rmt_del_encoder(dev->encoder);
     rmt_del_channel(dev->channel);
     free(dev->pixels);
+    free(dev->grb_buffer);
     free(dev);
 }
 
@@ -293,29 +304,22 @@ esp_err_t ws2812b_refresh(ws2812b_handle_t handle)
     
     ws2812b_dev_t *dev = (ws2812b_dev_t *)handle;
     
-    // Convert RGB to GRB for WS2812B
-    uint8_t *grb_data = malloc(dev->led_count * 3);
-    if (!grb_data) {
-        return ESP_ERR_NO_MEM;
-    }
-
+    // Convert RGB to GRB for WS2812B into the persistent buffer
     for (uint16_t i = 0; i < dev->led_count; i++) {
-        grb_data[i * 3 + 0] = dev->pixels[i].g;  // Green first
-        grb_data[i * 3 + 1] = dev->pixels[i].r;  // Red second
-        grb_data[i * 3 + 2] = dev->pixels[i].b;  // Blue third
+        dev->grb_buffer[i * 3 + 0] = dev->pixels[i].g;  // Green first
+        dev->grb_buffer[i * 3 + 1] = dev->pixels[i].r;  // Red second
+        dev->grb_buffer[i * 3 + 2] = dev->pixels[i].b;  // Blue third
     }
 
     rmt_transmit_config_t tx_config = {
         .loop_count = 0,
     };
 
-    esp_err_t ret = rmt_transmit(dev->channel, dev->encoder, grb_data,
+    esp_err_t ret = rmt_transmit(dev->channel, dev->encoder, dev->grb_buffer,
                                  dev->led_count * 3, &tx_config);
 
-    // Wait for RMT to finish reading the buffer before freeing it
+    // Wait for RMT to finish reading the buffer
     rmt_tx_wait_all_done(dev->channel, portMAX_DELAY);
-
-    free(grb_data);
     
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "Failed to transmit data: %d", ret);
